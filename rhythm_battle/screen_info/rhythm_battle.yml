@@ -1,0 +1,21 @@
+screen_id: rhythm_battle
+screen_name: 满格音浪大作战
+app_id: rhythm_battle
+pc_alt: false
+area_list:
+- area_name: beam_band
+  pc_rect: [0, 80, 1920, 440]
+- area_name: disc_1
+  pc_rect: [229, 510, 285, 566]
+- area_name: disc_2
+  pc_rect: [463, 514, 519, 570]
+- area_name: disc_3
+  pc_rect: [699, 511, 755, 567]
+- area_name: disc_4
+  pc_rect: [933, 511, 989, 567]
+- area_name: disc_5
+  pc_rect: [1167, 517, 1223, 573]
+- area_name: disc_6
+  pc_rect: [1397, 516, 1453, 572]
+- area_name: disc_7
+  pc_rect: [1633, 511, 1689, 567]

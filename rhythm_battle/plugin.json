@@ -1,0 +1,21 @@
+{
+  "id": "rhythm_battle",
+  "name": "满格音浪大作战",
+  "summary": "Auto-plays the 满格音浪大作战 rhythm mini-game: follows the light beam sweeping across the discs and presses Space on the last Rhythm disc.",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "author": {
+    "name": "kawayiYokami",
+    "url": "https://github.com/kawayiYokami"
+  },
+  "homepage": "https://github.com/kawayiYokami/rhythm_battle",
+  "cover": "assets/cover.webp",
+  "risk": [
+    "automation"
+  ],
+  "compatibility": {
+    "minAppVersion": "0.0.0",
+    "minCoreApiVersion": 1,
+    "python": ">=3.11"
+  }
+}
