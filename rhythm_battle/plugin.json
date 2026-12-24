@@ -1,9 +1,9 @@
 {
   "id": "rhythm_battle",
   "name": "满格音浪大作战",
-  "summary": "Auto-plays the 满格音浪大作战 rhythm mini-game: follows the light beam sweeping across the discs and presses Space on the last Rhythm disc.",
-  "version": "0.1.1",
-  "versionCode": 2,
+  "summary": "满格音浪大作战音游自动打谱。请在应用运行里添加，然后运行。需要手动选择关卡。",
+  "version": "0.1.2",
+  "versionCode": 3,
   "author": {
     "name": "kawayiYokami",
     "url": "https://github.com/kawayiYokami"
