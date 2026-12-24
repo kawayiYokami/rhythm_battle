@@ -1,58 +1,39 @@
-# 满格音浪大作战 — Auto-Play Plugin
+# 满格音浪大作战
 
-A third-party plugin for [ZenlessZoneZero-OneDragon](https://github.com/OneDragon-Anyone/ZenlessZoneZero-OneDragon) that automatically plays the **满格音浪大作战** rhythm mini-game.
+《绝区零》一条龙（ZenlessZoneZero-OneDragon）第三方插件：自动打「满格音浪大作战」音游。
 
-The plugin does not listen to audio. It reads the beat from the screen: every round a vertical beam of light sweeps across the discs from left to right, one disc at a time. The plugin tracks the beam, measures the step between discs, and presses Space on the last (**Rhythm**) disc at the extrapolated time.
+插件不看声音，只看画面：每轮光柱从左到右依次扫过唱片，识别出节奏后，在最后一张 Rhythm 盘按下空格。
 
-## Features
+## 用法
 
-- Screen-only recognition (no audio capture, no game memory access).
-- Predicts the hit time by linear extrapolation from discs 1–6, then presses the key with millisecond-level timing.
-- Runs until you stop it; pauses and resumes cleanly when the app is paused.
+1. 手动进入游戏内「满格音浪大作战」，停在唱片那一屏（需要手动选择关卡）。
+2. 在「应用运行」里添加 **满格音浪大作战**，启动。
+3. 插件会一直识别并按键，直到你手动停止。
 
-## Requirements
+## 配置
 
-- ZenlessZoneZero-OneDragon with plugin support, Python 3.11+.
-- Game resolution 1920x1080 (the plugin's screen areas are calibrated for 1080p).
+配置在 `config/<实例>/<分组>/rhythm_battle.yml`：
 
-## Installation
-
-Copy the `rhythm_battle/` directory into the `plugins/` folder of your OneDragon installation, then refresh plugin registration (or restart the program). The app **满格音浪大作战** appears in the app list.
-
-Alternatively, install it from the plugin market page once it is listed.
-
-## Usage
-
-1. Enter the rhythm mini-game in the game manually and stop on the screen with the row of discs.
-2. Start the **满格音浪大作战** app in OneDragon.
-
-The app is semi-automatic on purpose: it is not part of the default one-dragon group, so it will not start on its own.
-
-## Configuration
-
-Settings are stored in `config/<instance>/<group>/rhythm_battle.yml`:
-
-| Key | Default | Description |
+| 项 | 默认 | 说明 |
 | --- | --- | --- |
-| `press_key` | `space` | Key pressed on each hit. |
-| `press_hold_ms` | `50` | How long the key stays down, in milliseconds. |
-| `frame_interval_sec` | `0.01` | Idle time between two recognition rounds, in seconds. |
-| `press_offset_ms` | `0` | Offset added to the predicted press time, in milliseconds. Positive presses later, negative presses earlier. Use this to fine-tune if the game reports Early / Late. |
+| `press_key` | `space` | 按哪个键 |
+| `press_hold_ms` | `50` | 按下保持时间（毫秒） |
+| `frame_interval_sec` | `0.01` | 两轮识别之间的间隔（秒） |
+| `press_offset_ms` | `0` | 预测时刻修正（毫秒），正数推迟、负数提前；判早判晚时调它 |
 
-## How it works
+## 原理
 
-1. The screen is resized to 480x270 grayscale; the row of column brightness above the discs is sampled.
-2. An exponential moving average (EMA) background is subtracted, so only the newly lit beam remains.
-3. The centroid of the brightest segment is mapped to the nearest disc centre (discs 1–6 only).
-4. A rising change of the disc index records the moment a disc lights up. After six steps the seventh hit time is extrapolated as `t0 + 6 * average step`.
-5. A timer thread presses the configured key at the predicted time.
+1. 截图缩成 480×270 灰度，取盘上方条带的列亮度，减掉 EMA 背景，只留新亮的竖光柱。
+2. 最亮连续段的质心映射到最近的盘心（只认盘 1–6）。
+3. 盘号变化时记一次开亮时刻；攒齐 6 个时刻后外推第 7 下：`t0 + 6 × 平均步长`。
+4. 定时线程到点按键。
 
-The screen areas (disc centres and the beam band) live in `rhythm_battle/screen_info/rhythm_battle.yml`, not in code, so they can be re-calibrated without touching the source.
+盘心和光柱带的位置在 `rhythm_battle/screen_info/rhythm_battle.yml`，不改代码就能重新标定（按 1920×1080）。
 
-## Risk
+## 风险
 
-`automation`: the plugin simulates keyboard input. It does not read or send any network traffic, and it does not touch files outside the plugin data directory.
+`automation`：模拟键盘按键。不联网，不改插件目录以外的文件。
 
-## License
+## 许可
 
 [MIT](LICENSE)
