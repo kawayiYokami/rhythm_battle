@@ -4,13 +4,22 @@ Pipeline: take the column brightness of the band above the discs and subtract an
 -> the centroid of the brightest contiguous run is the beam x position
 -> map it to the nearest disc (only discs 1..6, because disc 7 "Rhythm" is where the hit effect shows up)
 -> a rising edge of the disc index records the moment the beam lands on that disc.
-Some charts are sparse: a round may show an "X" slot which the beam skips entirely, so the
-visited discs are not consecutive (e.g. 1, 3, 5). Only the visited discs are collected; the
-step is the elapsed time divided by the distance in disc index, and the hit on disc 7
-("Rhythm") is extrapolated along that same rate.
+
+Rounds may overlap: the first disc of the next round can light up before the previous round has
+finished its last disc. So each round is kept as its own axis:
+
+- landing on the first filled disc opens a new axis;
+- landing on any later disc is appended to the nearest axis that still expects that disc;
+- once an axis holds MIN_POINTS points the hit on disc 7 is extrapolated from its first and last
+  point, and the prediction is refined every time another point joins that axis.
+
+Charts may also skip slots: a round can show an "X" slot which the beam never lands on, so the
+lit discs are not consecutive (e.g. 1, 3, 5). Only the lit discs are read into the axis sequence.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -20,11 +29,29 @@ SCALE = 4  # the 480x270 thumbnail is one quarter of 1080p
 BEAM_THRESHOLD = 25.0  # column brightness rise over background that counts as the beam
 BG_ALPHA = 0.02        # update rate of the background column brightness EMA
 DISK_TOLERANCE = 120   # how close (in 1080p pixels) the centroid must be to a disc centre
-FILLED_LUMA = 80.0     # disc centre patch brightness of a coloured disc (an X slot stays ~44)
+FILLED_LUMA = 80.0     # disc centre patch brightness of a coloured disc (an X slot stays ~33)
+
+MIN_POINTS = 3         # points needed on one axis before disc 7 can be extrapolated
+MAX_AXES = 8           # how many recent axes are kept (overlapping rounds)
+
+
+@dataclass
+class Axis:
+    """One round: its lit disc sequence and the points collected on it so far."""
+
+    axis_id: int
+    seq: list[int]
+    points: list[tuple[int, float]] = field(default_factory=list)
+
+    @property
+    def expected(self) -> int | None:
+        """The next disc this axis is waiting for, or None when it has taken all its discs."""
+        n = len(self.points)
+        return self.seq[n] if n < len(self.seq) else None
 
 
 class BeatDetector:
-    """Beam landing on a disc -> collect (disc index, time) of the visited discs -> predict hit 7."""
+    """Beam landing on a disc -> append the point to its round axis -> predict hit 7."""
 
     def __init__(
         self,
@@ -39,19 +66,21 @@ class BeatDetector:
         self._y1: int = band_y_1080[0] // SCALE
         self._y2: int = band_y_1080[1] // SCALE
         self._bg: np.ndarray | None = None
-        self._cur: int = 0       # disc index under the beam, 1..6; 0 = not on any disc
-        self._visits: list[tuple[int, float]] = []  # (disc index, time) of this round
-        self._seq: list[int] = []  # filled disc indices of this round (e.g. [1, 3, 5])
-        self.last_step: float = 0.0  # step per disc index of the last round, in seconds; for logging
+        self._cur: int = 0        # disc index under the beam, 1..6; 0 = not on any disc
+        self._seq: list[int] = []  # filled disc indices of the current chart (e.g. [1, 3, 5])
+        self._axes: list[Axis] = []
+        self._next_axis_id: int = 0
+        self.last_step: float = 0.0  # step per disc index of the last prediction, in seconds
 
     def reset(self) -> None:
         """Drop all continuous state (called after pause and resume)."""
         self._bg = None
         self._cur = 0
-        self._visits = []
         self._seq = []
+        self._axes = []
+        self._next_axis_id = 0
 
-    def submit(self, t: float, gray: np.ndarray) -> float | None:
+    def submit(self, t: float, gray: np.ndarray) -> tuple[int, float] | None:
         """Feed one 480x270 grayscale frame.
 
         Args:
@@ -59,8 +88,9 @@ class BeatDetector:
             gray: 480x270 grayscale frame.
 
         Returns:
-            Predicted press time for this round (absolute time), or None when this frame
-            did not complete a round.
+            (axis id, predicted press time) whenever an axis got a new point and can be
+            extrapolated, or None when this frame changed nothing. The same axis id is
+            returned again on later points so the caller can replace the earlier prediction.
         """
         prof = gray[self._y1:self._y2].mean(axis=0).astype(np.float32)
         if self._bg is None:
@@ -88,34 +118,55 @@ class BeatDetector:
                 if idx < 6 and abs(c - self._centers[idx]) <= DISK_TOLERANCE:
                     cur = idx + 1
 
-        flags = self._filled_flags(gray)
-        seq = [i + 1 for i, filled in enumerate(flags) if filled]
-        if seq != self._seq:
-            # the chart changed (new round): start collecting again
+        seq = self._read_seq(gray)
+        if seq:
             self._seq = seq
-            self._visits = []
 
         if cur != self._cur:
             self._cur = cur
-            if cur > 0 and seq:
-                if len(self._visits) == len(seq) and cur == seq[0]:
-                    # the beam is back on the first filled disc: a new round has started
-                    self._visits = []
-                if len(self._visits) < len(seq) and cur == seq[len(self._visits)]:
-                    self._visits.append((cur, t))
-                    if len(self._visits) == len(seq) >= 2:
-                        first_idx, first_t = self._visits[0]
-                        step = (t - first_t) / (cur - first_idx)
-                        if step > 0:
-                            self.last_step = step
-                            return first_t + (7 - first_idx) * step
+            if cur > 0 and self._seq:
+                return self._on_disc(cur, t)
         return None
 
-    def _filled_flags(self, gray: np.ndarray) -> list[bool]:
-        """Which of discs 1..6 show a coloured disc rather than an X slot."""
-        flags: list[bool] = []
+    def _on_disc(self, idx: int, t: float) -> tuple[int, float] | None:
+        """Take one beam landing: open an axis on the first disc, append on the later ones."""
+        if idx == self._seq[0]:
+            self._next_axis_id += 1
+            axis = Axis(self._next_axis_id, list(self._seq))
+            axis.points.append((idx, t))
+            self._axes.append(axis)
+            if len(self._axes) > MAX_AXES:
+                self._axes.pop(0)
+            return None
+
+        for axis in reversed(self._axes):
+            if axis.expected == idx:
+                axis.points.append((idx, t))
+                pred = self._predict(axis)
+                if pred is None:
+                    return None
+                return axis.axis_id, pred
+        return None
+
+    def _predict(self, axis: Axis) -> float | None:
+        """Extrapolate the disc 7 hit from the first and the last point of the axis."""
+        if len(axis.points) < MIN_POINTS:
+            return None
+        (first_idx, first_t), (last_idx, last_t) = axis.points[0], axis.points[-1]
+        if last_idx <= first_idx:
+            return None
+        step = (last_t - first_t) / (last_idx - first_idx)
+        if step <= 0:
+            return None
+        self.last_step = step
+        return first_t + (7 - first_idx) * step
+
+    def _read_seq(self, gray: np.ndarray) -> list[int]:
+        """Lit disc indices (discs with a coloured face rather than an X slot), 1-based."""
+        seq: list[int] = []
         for i in range(6):
             cx = self._centers[i] // SCALE
             patch = gray[self._cy - 4:self._cy + 5, cx - 4:cx + 5]
-            flags.append(float(patch.max()) >= FILLED_LUMA)
-        return flags
+            if float(patch.max()) >= FILLED_LUMA:
+                seq.append(i + 1)
+        return seq

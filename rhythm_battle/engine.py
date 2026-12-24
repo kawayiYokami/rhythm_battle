@@ -34,7 +34,7 @@ class RhythmBattleEngine:
         self._cond = threading.Condition()
         self._running: bool = False
         self._paused: bool = False
-        self._press_at: float | None = None
+        self._press_at: dict[int, float] = {}  # axis id -> scheduled press time
         self._detector: BeatDetector | None = None
         self._thread: threading.Thread | None = None
         self._t0: float = 0.0
@@ -59,7 +59,7 @@ class RhythmBattleEngine:
             if self._running:
                 return
             self._detector = self._build_detector()
-            self._press_at = None
+            self._press_at = {}
             self._paused = False
             self._t0 = time.perf_counter()
             self._running = True
@@ -73,7 +73,7 @@ class RhythmBattleEngine:
             if not self._running:
                 return
             self._running = False
-            self._press_at = None
+            self._press_at = {}
             self._cond.notify_all()
             thread = self._thread
             self._thread = None
@@ -83,7 +83,7 @@ class RhythmBattleEngine:
     def pause(self) -> None:
         with self._cond:
             self._paused = True
-            self._press_at = None
+            self._press_at = {}
 
     def resume(self) -> None:
         with self._cond:
@@ -110,16 +110,18 @@ class RhythmBattleEngine:
         target = detector.submit(now, small)
         if target is None:
             return
+        axis_id, press_at = target
 
-        target += self.config.press_offset_ms / 1000.0
+        press_at += self.config.press_offset_ms / 1000.0
         with self._cond:
             if not self._running or self._paused:
                 return
-            self._press_at = target
+            # one axis keeps refining its own prediction; different axes are queued side by side
+            self._press_at[axis_id] = press_at
             self._cond.notify()
         log.info(
-            'Rhythm Battle: pressing in %.2f s (round step %.2f s, %.1f s since start)',
-            target - now, detector.last_step, now - self._t0,
+            'Rhythm Battle: axis %d pressing in %.2f s (round step %.2f s, %.1f s since start)',
+            axis_id, press_at - now, detector.last_step, now - self._t0,
         )
 
     def _timer_loop(self) -> None:
@@ -127,14 +129,16 @@ class RhythmBattleEngine:
             with self._cond:
                 if not self._running:
                     return
-                if self._press_at is None:
+                if not self._press_at:
                     self._cond.wait(0.5)
                     continue
-                wait = self._press_at - time.perf_counter()
+                axis_id = min(self._press_at, key=lambda k: self._press_at[k])
+                press_at = self._press_at[axis_id]
+                wait = press_at - time.perf_counter()
                 if wait > 0:
                     self._cond.wait(wait)
                     continue
-                self._press_at = None
+                del self._press_at[axis_id]
             self._press()
 
     def _press(self) -> None:
