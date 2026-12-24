@@ -32,6 +32,15 @@ class RhythmBattleConfig(ApplicationConfig):
         self.update('press_hold_ms', int(value))
 
     @property
+    def long_press_ms(self) -> int:
+        """How long the key stays down for a long-press hit, in milliseconds."""
+        return int(self.get('long_press_ms', 500))
+
+    @long_press_ms.setter
+    def long_press_ms(self, value: int) -> None:
+        self.update('long_press_ms', int(value))
+
+    @property
     def frame_interval_sec(self) -> float:
         """Idle time between two recognition rounds, in seconds."""
         return float(self.get('frame_interval_sec', 0.01))

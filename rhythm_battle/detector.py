@@ -15,6 +15,11 @@ finished its last disc. So each round is kept as its own axis:
 
 Charts may also skip slots: a round can show an "X" slot which the beam never lands on, so the
 lit discs are not consecutive (e.g. 1, 3, 5). Only the lit discs are read into the axis sequence.
+
+Some queues are long-press queues: every lit disc of that queue shows a blue ring around its rim
+while the beam is on it. When the ring shows up on any disc of a queue, that queue's hit on disc 7
+is a hold (the caller keeps Space down for a second) instead of a tap. The ring is read from the
+RGB thumbnail passed along with the grey frame; without one (offline grey replay) nothing is long.
 """
 
 from __future__ import annotations
@@ -34,6 +39,14 @@ FILLED_LUMA = 80.0     # disc centre patch brightness of a coloured disc (an X s
 MIN_POINTS = 3         # points needed on one axis before disc 7 can be extrapolated
 MAX_AXES = 8           # how many recent axes are kept (overlapping rounds)
 
+# Long-press ring: blue ring around the disc rim while the beam is on that disc
+RING_R_IN = 15           # annulus inner radius, thumbnail pixels (60 at 1080p)
+RING_R_OUT = 24          # annulus outer radius, thumbnail pixels (96 at 1080p)
+RING_BLUE_MIN = 180      # minimum blue channel value of a ring pixel (RGB)
+RING_BLUE_OVER_RED = 90  # blue channel minus red channel of a ring pixel
+RING_BLUE_OVER_GREEN = 40  # blue channel minus green channel (rules out cyan stage light)
+RING_MIN_PIXELS = 100    # blue pixels needed in the annulus to call it a ring
+
 
 @dataclass
 class Axis:
@@ -42,6 +55,8 @@ class Axis:
     axis_id: int
     seq: list[int]
     points: list[tuple[int, float]] = field(default_factory=list)
+    long_press: bool = False
+    """True once any disc visited on this axis showed the blue long-press ring."""
 
     @property
     def expected(self) -> int | None:
@@ -72,6 +87,12 @@ class BeatDetector:
         self._next_axis_id: int = 0
         self.last_step: float = 0.0  # step per disc index of the last prediction, in seconds
 
+        # annulus mask around a disc centre used to look for the long-press ring
+        size = RING_R_OUT * 2 + 1
+        yy, xx = np.mgrid[0:size, 0:size]
+        d2 = (yy - RING_R_OUT) ** 2 + (xx - RING_R_OUT) ** 2
+        self._ring_mask: np.ndarray = (d2 >= RING_R_IN ** 2) & (d2 < RING_R_OUT ** 2)
+
     def reset(self) -> None:
         """Drop all continuous state (called after pause and resume)."""
         self._bg = None
@@ -80,17 +101,24 @@ class BeatDetector:
         self._axes = []
         self._next_axis_id = 0
 
-    def submit(self, t: float, gray: np.ndarray) -> tuple[int, float] | None:
-        """Feed one 480x270 grayscale frame.
+    def submit(
+        self,
+        t: float,
+        gray: np.ndarray,
+        color: np.ndarray | None = None,
+    ) -> tuple[int, float, bool] | None:
+        """Feed one 480x270 frame.
 
         Args:
             t: timestamp of this frame, in perf_counter seconds.
             gray: 480x270 grayscale frame.
+            color: optional 480x270 RGB frame at the same scale, used to read the
+                long-press ring; when omitted no ring is ever detected.
 
         Returns:
-            (axis id, predicted press time) whenever an axis got a new point and can be
-            extrapolated, or None when this frame changed nothing. The same axis id is
-            returned again on later points so the caller can replace the earlier prediction.
+            (axis id, predicted press time, long press flag) whenever an axis got a new point
+            and can be extrapolated, or None when this frame changed nothing. The same axis id
+            is returned again on later points so the caller can replace the earlier prediction.
         """
         prof = gray[self._y1:self._y2].mean(axis=0).astype(np.float32)
         if self._bg is None:
@@ -125,14 +153,15 @@ class BeatDetector:
         if cur != self._cur:
             self._cur = cur
             if cur > 0 and self._seq:
-                return self._on_disc(cur, t)
+                ring = color is not None and self._has_ring(color, cur)
+                return self._on_disc(cur, t, ring)
         return None
 
-    def _on_disc(self, idx: int, t: float) -> tuple[int, float] | None:
+    def _on_disc(self, idx: int, t: float, ring: bool) -> tuple[int, float, bool] | None:
         """Take one beam landing: open an axis on the first disc, append on the later ones."""
         if idx == self._seq[0]:
             self._next_axis_id += 1
-            axis = Axis(self._next_axis_id, list(self._seq))
+            axis = Axis(self._next_axis_id, list(self._seq), long_press=ring)
             axis.points.append((idx, t))
             self._axes.append(axis)
             if len(self._axes) > MAX_AXES:
@@ -142,10 +171,11 @@ class BeatDetector:
         for axis in reversed(self._axes):
             if axis.expected == idx:
                 axis.points.append((idx, t))
+                axis.long_press = axis.long_press or ring
                 pred = self._predict(axis)
                 if pred is None:
                     return None
-                return axis.axis_id, pred
+                return axis.axis_id, pred, axis.long_press
         return None
 
     def _predict(self, axis: Axis) -> float | None:
@@ -170,3 +200,18 @@ class BeatDetector:
             if float(patch.max()) >= FILLED_LUMA:
                 seq.append(i + 1)
         return seq
+
+    def _has_ring(self, color: np.ndarray, disc_idx: int) -> bool:
+        """Whether the disc shows the blue long-press ring around its rim."""
+        cx = self._centers[disc_idx - 1] // SCALE
+        cy = self._cy
+        lo = RING_R_OUT
+        patch = color[cy - lo:cy + lo + 1, cx - lo:cx + lo + 1].astype(np.int16)
+        if patch.shape[:2] != self._ring_mask.shape:
+            return False
+        blue = (
+            (patch[..., 2] > RING_BLUE_MIN)
+            & (patch[..., 2] - patch[..., 0] > RING_BLUE_OVER_RED)
+            & (patch[..., 2] - patch[..., 1] > RING_BLUE_OVER_GREEN)
+        )
+        return int((blue & self._ring_mask).sum()) >= RING_MIN_PIXELS

@@ -34,7 +34,7 @@ class RhythmBattleEngine:
         self._cond = threading.Condition()
         self._running: bool = False
         self._paused: bool = False
-        self._press_at: dict[int, float] = {}  # axis id -> scheduled press time
+        self._press_at: dict[int, tuple[float, bool]] = {}  # axis id -> (press time, long press)
         self._detector: BeatDetector | None = None
         self._thread: threading.Thread | None = None
         self._t0: float = 0.0
@@ -107,21 +107,22 @@ class RhythmBattleEngine:
 
         gray = cv2.cvtColor(screen, cv2.COLOR_RGB2GRAY)
         small = cv2.resize(gray, (THUMB_W, THUMB_H), interpolation=cv2.INTER_AREA)
-        target = detector.submit(now, small)
+        small_color = cv2.resize(screen, (THUMB_W, THUMB_H), interpolation=cv2.INTER_AREA)
+        target = detector.submit(now, small, small_color)
         if target is None:
             return
-        axis_id, press_at = target
+        axis_id, press_at, long_press = target
 
         press_at += self.config.press_offset_ms / 1000.0
         with self._cond:
             if not self._running or self._paused:
                 return
             # one axis keeps refining its own prediction; different axes are queued side by side
-            self._press_at[axis_id] = press_at
+            self._press_at[axis_id] = (press_at, long_press)
             self._cond.notify()
         log.info(
-            'Rhythm Battle: axis %d pressing in %.2f s (round step %.2f s, %.1f s since start)',
-            axis_id, press_at - now, detector.last_step, now - self._t0,
+            'Rhythm Battle: axis %d pressing in %.2f s (round step %.2f s, long press %s, %.1f s since start)',
+            axis_id, press_at - now, detector.last_step, long_press, now - self._t0,
         )
 
     def _timer_loop(self) -> None:
@@ -132,18 +133,19 @@ class RhythmBattleEngine:
                 if not self._press_at:
                     self._cond.wait(0.5)
                     continue
-                axis_id = min(self._press_at, key=lambda k: self._press_at[k])
-                press_at = self._press_at[axis_id]
+                axis_id = min(self._press_at, key=lambda k: self._press_at[k][0])
+                press_at, long_press = self._press_at[axis_id]
                 wait = press_at - time.perf_counter()
                 if wait > 0:
                     self._cond.wait(wait)
                     continue
                 del self._press_at[axis_id]
-            self._press()
+            self._press(long_press)
 
-    def _press(self) -> None:
+    def _press(self, long_press: bool = False) -> None:
         key = self.config.press_key
-        hold = max(0.01, self.config.press_hold_ms / 1000.0)
+        hold_ms = self.config.long_press_ms if long_press else self.config.press_hold_ms
+        hold = max(0.01, hold_ms / 1000.0)
         try:
             self.ctx.controller.btn_controller.press(key, press_time=hold)
         except Exception:
