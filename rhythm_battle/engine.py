@@ -42,15 +42,17 @@ class RhythmBattleEngine:
     def _build_detector(self) -> BeatDetector:
         """Read the seven disc centres and the beam band above them from screen_info."""
         centers: list[int] = []
+        disc_cy: int = 0
         for name in DISC_AREA_NAMES:
             area = self.ctx.screen_loader.get_area(const.APP_NAME, name)
             if area is None:
                 raise ValueError(f'missing screen area: {const.APP_NAME}.{name}')
             centers.append(int(area.center.x))
+            disc_cy = int(area.center.y)
         band = self.ctx.screen_loader.get_area(const.APP_NAME, BEAM_BAND_AREA_NAME)
         if band is None:
             raise ValueError(f'missing screen area: {const.APP_NAME}.{BEAM_BAND_AREA_NAME}')
-        return BeatDetector(centers, (band.rect.y1, band.rect.y2))
+        return BeatDetector(centers, disc_cy, (band.rect.y1, band.rect.y2))
 
     def start(self) -> None:
         with self._cond:

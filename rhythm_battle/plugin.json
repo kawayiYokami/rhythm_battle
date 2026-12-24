@@ -2,8 +2,8 @@
   "id": "rhythm_battle",
   "name": "满格音浪大作战",
   "summary": "满格音浪大作战音游自动打谱。请在应用运行里添加，然后运行。需要手动选择关卡。",
-  "version": "0.1.3",
-  "versionCode": 4,
+  "version": "0.1.4",
+  "versionCode": 5,
   "author": {
     "name": "kawayiYokami",
     "url": "https://github.com/kawayiYokami"

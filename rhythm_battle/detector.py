@@ -3,9 +3,11 @@
 Pipeline: take the column brightness of the band above the discs and subtract an EMA background
 -> the centroid of the brightest contiguous run is the beam x position
 -> map it to the nearest disc (only discs 1..6, because disc 7 "Rhythm" is where the hit effect shows up)
--> a rising edge of the disc index records one "lit up" timestamp.
-Once discs 1..6 of a round have all lit up, extrapolate the 7th hit linearly:
-steps[0] + 6 * average step.
+-> a rising edge of the disc index records the moment the beam lands on that disc.
+Some charts are sparse: a round may show an "X" slot which the beam skips entirely, so the
+visited discs are not consecutive (e.g. 1, 3, 5). Only the visited discs are collected; the
+step is the elapsed time divided by the distance in disc index, and the hit on disc 7
+("Rhythm") is extrapolated along that same rate.
 """
 
 from __future__ import annotations
@@ -18,29 +20,36 @@ SCALE = 4  # the 480x270 thumbnail is one quarter of 1080p
 BEAM_THRESHOLD = 25.0  # column brightness rise over background that counts as the beam
 BG_ALPHA = 0.02        # update rate of the background column brightness EMA
 DISK_TOLERANCE = 120   # how close (in 1080p pixels) the centroid must be to a disc centre
+FILLED_LUMA = 80.0     # disc centre patch brightness of a coloured disc (an X slot stays ~44)
 
 
 class BeatDetector:
-    """Beam sweeping disc by disc -> collect the light-up times of discs 1..6 -> predict hit 7."""
+    """Beam landing on a disc -> collect (disc index, time) of the visited discs -> predict hit 7."""
 
-    def __init__(self, centers_x_1080: list[int], band_y_1080: tuple[int, int]) -> None:
-        # disc centre x and the y range of the band above the discs come in 1080p
+    def __init__(
+        self,
+        centers_x_1080: list[int],
+        disc_cy_1080: int,
+        band_y_1080: tuple[int, int],
+    ) -> None:
+        # disc centre x, disc row y and the y range of the band above the discs come in 1080p
         # coordinates and are converted to thumbnail coordinates internally
         self._centers: list[int] = list(centers_x_1080)
+        self._cy: int = disc_cy_1080 // SCALE
         self._y1: int = band_y_1080[0] // SCALE
         self._y2: int = band_y_1080[1] // SCALE
         self._bg: np.ndarray | None = None
         self._cur: int = 0       # disc index under the beam, 1..6; 0 = not on any disc
-        self._steps: list[float] = []
-        self._round_done: bool = False
-        self.last_step: float = 0.0  # average step of the last round, in seconds; for logging
+        self._visits: list[tuple[int, float]] = []  # (disc index, time) of this round
+        self._seq: list[int] = []  # filled disc indices of this round (e.g. [1, 3, 5])
+        self.last_step: float = 0.0  # step per disc index of the last round, in seconds; for logging
 
     def reset(self) -> None:
         """Drop all continuous state (called after pause and resume)."""
         self._bg = None
         self._cur = 0
-        self._steps = []
-        self._round_done = False
+        self._visits = []
+        self._seq = []
 
     def submit(self, t: float, gray: np.ndarray) -> float | None:
         """Feed one 480x270 grayscale frame.
@@ -79,16 +88,34 @@ class BeatDetector:
                 if idx < 6 and abs(c - self._centers[idx]) <= DISK_TOLERANCE:
                     cur = idx + 1
 
+        flags = self._filled_flags(gray)
+        seq = [i + 1 for i, filled in enumerate(flags) if filled]
+        if seq != self._seq:
+            # the chart changed (new round): start collecting again
+            self._seq = seq
+            self._visits = []
+
         if cur != self._cur:
             self._cur = cur
-            if cur == 1:
-                self._steps = [t]
-                self._round_done = False
-            elif cur >= 2 and not self._round_done and cur == len(self._steps) + 1:
-                self._steps.append(t)
-                if len(self._steps) == 6:
-                    step = (self._steps[5] - self._steps[0]) / 5.0
-                    self._round_done = True
-                    self.last_step = step
-                    return self._steps[0] + 6.0 * step
+            if cur > 0 and seq:
+                if len(self._visits) == len(seq) and cur == seq[0]:
+                    # the beam is back on the first filled disc: a new round has started
+                    self._visits = []
+                if len(self._visits) < len(seq) and cur == seq[len(self._visits)]:
+                    self._visits.append((cur, t))
+                    if len(self._visits) == len(seq) >= 2:
+                        first_idx, first_t = self._visits[0]
+                        step = (t - first_t) / (cur - first_idx)
+                        if step > 0:
+                            self.last_step = step
+                            return first_t + (7 - first_idx) * step
         return None
+
+    def _filled_flags(self, gray: np.ndarray) -> list[bool]:
+        """Which of discs 1..6 show a coloured disc rather than an X slot."""
+        flags: list[bool] = []
+        for i in range(6):
+            cx = self._centers[i] // SCALE
+            patch = gray[self._cy - 4:self._cy + 5, cx - 4:cx + 5]
+            flags.append(float(patch.max()) >= FILLED_LUMA)
+        return flags
