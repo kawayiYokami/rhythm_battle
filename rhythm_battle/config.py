@@ -41,6 +41,24 @@ class RhythmBattleConfig(ApplicationConfig):
         self.update('long_press_ms', int(value))
 
     @property
+    def ring_full_ratio(self) -> float:
+        """Hold gauge fill ratio [0..1] at which the key is released (1 = full clockwise circle)."""
+        return float(self.get('ring_full_ratio', 0.9))
+
+    @ring_full_ratio.setter
+    def ring_full_ratio(self, value: float) -> None:
+        self.update('ring_full_ratio', float(value))
+
+    @property
+    def long_press_max_ms(self) -> int:
+        """Safety cap: max time the key stays down for a long press, even if the gauge never fills."""
+        return int(self.get('long_press_max_ms', 1200))
+
+    @long_press_max_ms.setter
+    def long_press_max_ms(self, value: int) -> None:
+        self.update('long_press_max_ms', int(value))
+
+    @property
     def frame_interval_sec(self) -> float:
         """Idle time between two recognition rounds, in seconds."""
         return float(self.get('frame_interval_sec', 0.01))
