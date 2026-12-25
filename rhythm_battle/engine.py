@@ -1,9 +1,5 @@
-"""Rhythm Battle engine: feed frames -> detect the beat -> press the key right on time."""
-
 from __future__ import annotations
 
-from collections import deque
-from pathlib import Path
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -15,7 +11,7 @@ from one_dragon.utils.log_utils import log
 
 from . import const
 from .config import RhythmBattleConfig
-from .detector import BeatDetector, TARGET_DISC
+from .detector import TARGET_DISC, BeatDetector
 
 if TYPE_CHECKING:
     from zzz_od.context.zzz_context import ZContext
@@ -33,14 +29,6 @@ BEAM_BAND_AREA_NAME = 'beam_band'
 ARC_FADE_RATIO = 0.2  # gauge counts as "clearly shown" above this fill
 ARC_GONE_SEC = 0.12   # gauge gone this long after showing -> release
 ARC_WAIT_SEC = 0.35   # no gauge at all this long after the beat -> release
-
-# Diagnostic capture: how long to record after a blue long-press ring is first seen, how many
-# events get recorded per run, how many thumbnails are kept as pre-trigger history, and the
-# minimum spacing between saved frames.
-DEBUG_CAPTURE_SEC = 5.5
-DEBUG_MAX_EVENTS = 2
-DEBUG_PRE_FRAMES = 30
-DEBUG_FRAME_DT = 0.033
 
 
 class RhythmBattleEngine:
@@ -61,15 +49,6 @@ class RhythmBattleEngine:
         self._hold_start: float = 0.0
         self._hold_peak: float = 0.0     # highest gauge fill seen during this hold
         self._hold_gone_since: float = 0.0  # timestamp the gauge was first seen gone, 0 = showing
-        # Diagnostic capture state (see _debug_tick).
-        self._dbg_buf: deque = deque(maxlen=DEBUG_PRE_FRAMES)
-        self._dbg_left: int = DEBUG_MAX_EVENTS
-        self._dbg_until: float = 0.0
-        self._dbg_start: float = 0.0
-        self._dbg_dir: Path | None = None
-        self._dbg_idx: int = 0
-        self._dbg_last_saved: float = 0.0
-        self._dbg_meta = None
 
     def _build_detector(self) -> BeatDetector:
         """Read the seven disc centres and the beam band above them from screen_info."""
@@ -96,11 +75,6 @@ class RhythmBattleEngine:
             self._holding = False
             self._hold_peak = 0.0
             self._hold_gone_since = 0.0
-            self._dbg_buf.clear()
-            self._dbg_left = DEBUG_MAX_EVENTS
-            self._dbg_until = 0.0
-            self._dbg_dir = None
-            self._dbg_meta = None
             self._t0 = time.perf_counter()
             self._running = True
             self._thread = threading.Thread(
@@ -161,7 +135,6 @@ class RhythmBattleEngine:
         if holding:
             self._update_hold(now, fill)
         target = detector.submit(now, small, small_color)
-        self._debug_tick(now, detector, small_color)
         if target is None:
             return
         axis_id, press_at, hold = target
@@ -216,7 +189,6 @@ class RhythmBattleEngine:
             self._hold_peak = 0.0
             self._hold_gone_since = 0.0
         log.info('Rhythm Battle: long press down on disc %d, beat aligned', TARGET_DISC)
-        self._debug_event('DOWN hold')
 
     def _update_hold(self, now: float, fill: float) -> None:
         """Watch the hold gauge around the target disc; release once the arc is full."""
@@ -251,7 +223,6 @@ class RhythmBattleEngine:
             'Rhythm Battle: long press released (%s, arc %.2f peak %.2f, held %.2f s)',
             reason, fill, peak, elapsed,
         )
-        self._debug_event('UP %s fill=%.2f peak=%.2f held=%.2f' % (reason, fill, peak, elapsed))
 
     def _safe_release(self) -> None:
         try:
@@ -267,76 +238,3 @@ class RhythmBattleEngine:
             self.ctx.controller.btn_controller.press(key, press_time=hold)
         except Exception:
             log.error('Rhythm Battle: failed to press %s', key, exc_info=True)
-
-    # ---- diagnostic capture (temporary; remove once the long-press timing is confirmed) ----
-
-    def _debug_event(self, text: str) -> None:
-        """Append an engine event line into the active capture's meta file, if any."""
-        meta = self._dbg_meta
-        if meta is None:
-            return
-        try:
-            meta.write('EVENT t=%.3f %s\n' % (time.perf_counter() - self._dbg_start, text))
-            meta.flush()
-        except Exception:
-            pass
-
-    def _debug_write_frame(
-        self, now: float, detector: BeatDetector, small_color: MatLike, holding: bool,
-    ) -> None:
-        try:
-            assert self._dbg_dir is not None and self._dbg_meta is not None
-            name = 'f%04d_%04dms.jpg' % (self._dbg_idx, int(round((now - self._dbg_start) * 1000)))
-            cv2.imwrite(
-                str(self._dbg_dir / name),
-                cv2.cvtColor(small_color, cv2.COLOR_RGB2BGR),
-                [int(cv2.IMWRITE_JPEG_QUALITY), 85],
-            )
-            glow = detector.glow_level(small_color, TARGET_DISC)
-            blue = detector.blue_progress(small_color, detector.cur_disc) if 1 <= detector.cur_disc <= 6 else 0.0
-            arc = detector.ring_fill(small_color, TARGET_DISC)
-            self._dbg_meta.write(
-                '%s t=%.3f cur=%d blue=%.2f glow=%.0f arc=%.2f holding=%d\n'
-                % (name, now - self._dbg_start, detector.cur_disc, blue, glow, arc, int(holding))
-            )
-            self._dbg_meta.flush()
-            self._dbg_idx += 1
-        except Exception:
-            log.error('Rhythm Battle: debug capture failed', exc_info=True)
-
-    def _debug_tick(self, now: float, detector: BeatDetector, small_color: MatLike) -> None:
-        """Record the first few long-press rounds frame by frame for offline analysis."""
-        if not self.config.debug_capture:
-            return
-        try:
-            with self._cond:
-                holding = self._holding
-            ring_seen = detector.last_ring_time > 0 and now - detector.last_ring_time < 0.2
-            if ring_seen and self._dbg_left > 0 and now > self._dbg_until:
-                self._dbg_left -= 1
-                self._dbg_start = now
-                self._dbg_until = now + DEBUG_CAPTURE_SEC
-                self._dbg_dir = Path(self.config.debug_capture_dir) / time.strftime('%H%M%S') / ('ev%d' % self._dbg_left)
-                self._dbg_dir.mkdir(parents=True, exist_ok=True)
-                self._dbg_meta = open(self._dbg_dir / 'meta.txt', 'w', encoding='utf-8')
-                self._dbg_idx = 0
-                self._dbg_last_saved = 0.0
-                self._dbg_meta.write('start t0=%.3f holding=%d\n' % (now, int(holding)))
-                for (bt, bimg) in self._dbg_buf:
-                    self._debug_write_frame(bt, detector, bimg, False)
-            if self._dbg_dir is not None and now <= self._dbg_until:
-                if now - self._dbg_last_saved >= DEBUG_FRAME_DT:
-                    self._dbg_last_saved = now
-                    self._debug_write_frame(now, detector, small_color, holding)
-            elif self._dbg_dir is not None and now > self._dbg_until:
-                # Window finished: close meta and allow the next capture window.
-                try:
-                    self._dbg_meta.write('end t=%.3f\n' % (now - self._dbg_start))
-                    self._dbg_meta.close()
-                except Exception:
-                    pass
-                self._dbg_dir = None
-                self._dbg_meta = None
-            self._dbg_buf.append((now, small_color.copy()))
-        except Exception:
-            log.error('Rhythm Battle: debug tick failed', exc_info=True)

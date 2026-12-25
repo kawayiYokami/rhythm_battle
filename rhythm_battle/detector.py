@@ -49,11 +49,9 @@ RING_BLUE_MIN = 180      # minimum blue channel value of a ring pixel (RGB)
 RING_BLUE_OVER_RED = 90  # blue channel minus red channel of a ring pixel
 RING_BLUE_OVER_GREEN = 40  # blue channel minus green channel (rules out cyan stage light)
 RING_MIN_PIXELS = 100    # blue pixels needed in the annulus to call it a ring
-RING_ANGLE_BINS = 36     # angular bins used to measure how much of the ring circumference is filled
 # The target (Rhythm) disc's hold gauge: after a bright landing glow (near white, R close to G)
 # a thin cyan arc fills clockwise from 12 o'clock. Only the saturated cyan arc is counted here,
 # so the glow itself never reads as progress.
-RING_GLOW_IN = 18        # glow annulus inner radius, thumbnail pixels (72 at 1080p)
 RING_ARC_IN = 17         # gauge annulus inner radius, thumbnail pixels
 RING_ARC_OUT = 25        # gauge annulus outer radius, thumbnail pixels
 ARC_RED_MAX = 135        # gauge pixel: red channel upper bound
@@ -104,14 +102,12 @@ class BeatDetector:
         self._axes: list[Axis] = []
         self._next_axis_id: int = 0
         self.last_step: float = 0.0  # step per disc index of the last prediction, in seconds
-        self.last_ring_time: float = 0.0  # timestamp of the last frame that showed a blue ring
 
         # annulus mask around a disc centre used to look for the long-press ring
         size = RING_R_OUT * 2 + 1
         yy, xx = np.mgrid[0:size, 0:size]
         d2 = (yy - RING_R_OUT) ** 2 + (xx - RING_R_OUT) ** 2
         self._ring_mask: np.ndarray = (d2 >= RING_R_IN ** 2) & (d2 < RING_R_OUT ** 2)
-        self._glow_mask: np.ndarray = (d2 >= RING_GLOW_IN ** 2) & (d2 < RING_R_OUT ** 2)
         # polar grid of the hold gauge around a disc: radius band + clockwise bins from 12 o'clock
         size = RING_ARC_OUT * 2 + 1
         yy, xx = np.mgrid[0:size, 0:size]
@@ -185,14 +181,11 @@ class BeatDetector:
             self._cur = cur
             if cur > 0 and self._seq:
                 ring = color is not None and self._has_ring(color, cur)
-                if ring:
-                    self.last_ring_time = t
                 return self._on_disc(cur, t, ring)
         elif cur > 0 and color is not None:
             # The beam lingers on a disc while the blue ring fills. Keep watching so a
             # long-press queue is flagged even if its landing frame showed no ring yet.
             if self._has_ring(color, cur):
-                self.last_ring_time = t
                 return self._mark_lingering_long(cur, t)
         return None
 
@@ -283,40 +276,6 @@ class BeatDetector:
         if mask is None:
             return False
         return int(mask.sum()) >= RING_MIN_PIXELS
-
-    @property
-    def cur_disc(self) -> int:
-        """Disc index currently under the beam (1..6), or 0."""
-        return self._cur
-
-    def blue_progress(self, color: np.ndarray, disc_idx: int) -> float:
-        """Debug helper: angular coverage [0,1] of the blue ring around a disc."""
-        mask = self._ring_blue(color, disc_idx)
-        if mask is None:
-            return 0.0
-        ys, xs = np.nonzero(mask)
-        if len(xs) == 0:
-            return 0.0
-        ang = np.arctan2(ys - RING_R_OUT, xs - RING_R_OUT)
-        bins = ((ang + np.pi) / (2 * np.pi) * RING_ANGLE_BINS).astype(int) % RING_ANGLE_BINS
-        return float(np.unique(bins).size) / RING_ANGLE_BINS
-
-    def glow_level(self, color: np.ndarray, disc_idx: int) -> float:
-        """Mean luminance of the hold-ring annulus around a disc (0..255 scale).
-
-        The dark rim reads ~35, the hold ring peaks around 130 and falls back to the rim level
-        once it fades. Callers compare levels over time to tell when the ring has filled.
-        """
-        if not 1 <= disc_idx <= len(self._centers):
-            return 0.0
-        cx = self._centers[disc_idx - 1] // SCALE
-        cy = self._cy
-        lo = RING_R_OUT
-        patch = color[cy - lo:cy + lo + 1, cx - lo:cx + lo + 1].astype(np.float32)
-        if patch.shape[:2] != self._ring_mask.shape:
-            return 0.0
-        luma = patch[..., 0] * 0.299 + patch[..., 1] * 0.587 + patch[..., 2] * 0.114
-        return float(luma[self._glow_mask].mean())
 
     def ring_fill(self, color: np.ndarray, disc_idx: int) -> float:
         """Fraction [0,1] of the cyan hold gauge arc filled clockwise from 12 o'clock.

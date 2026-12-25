@@ -75,17 +75,3 @@ class RhythmBattleConfig(ApplicationConfig):
     @press_offset_ms.setter
     def press_offset_ms(self, value: int) -> None:
         self.update('press_offset_ms', int(value))
-
-    @property
-    def debug_capture(self) -> bool:
-        """Temporary diagnostic: save frames of the first long-press rounds for offline analysis."""
-        return bool(self.get('debug_capture', True))
-
-    @debug_capture.setter
-    def debug_capture(self, value: bool) -> None:
-        self.update('debug_capture', bool(value))
-
-    @property
-    def debug_capture_dir(self) -> str:
-        """Directory where diagnostic frames are written."""
-        return str(self.get('debug_capture_dir', 'C:/Users/wr/WorkBuddy/2026-12-25-08-51-55/rhythm_debug'))
