@@ -41,6 +41,9 @@ FILLED_LUMA = 80.0     # disc centre patch brightness of a coloured disc (an X s
 
 MIN_POINTS = 3         # points needed on one axis before disc 7 can be extrapolated
 MAX_AXES = 8           # how many recent axes are kept (overlapping rounds)
+# 30 帧录像中，两段间隔的比较需容纳多帧采样偏差。慢拍按预计间隔放宽。
+EARLY_MARGIN_SEC = 0.10
+EARLY_MARGIN_RATIO = 0.30
 
 # Long-press ring: blue ring around the disc rim while the beam is on that disc
 RING_R_IN = 15           # annulus inner radius, thumbnail pixels (60 at 1080p)
@@ -79,6 +82,15 @@ class Axis:
         """The next disc this axis is waiting for, or None when it has taken all its discs."""
         n = len(self.points)
         return self.seq[n] if n < len(self.seq) else None
+
+    def too_early(self, t: float) -> bool:
+        """只用本轮已确认的落点估计下一拍，跨过 X 格时仍按物理盘距计时。"""
+        if len(self.points) < 2 or self.expected is None:
+            return False
+        first, start = self.points[0]
+        last, end = self.points[-1]
+        interval = (end - start) * (self.expected - last) / (last - first)
+        return t < end + interval - max(EARLY_MARGIN_SEC, interval * EARLY_MARGIN_RATIO)
 
 
 class BeatDetector:
@@ -170,7 +182,11 @@ class BeatDetector:
                 w = diff[a:b]
                 c = float((w * np.arange(a, b)).sum() / w.sum()) * SCALE  # centroid x in 1080p
                 idx = int(np.argmin([abs(c - x) for x in self._centers]))
-                if idx < 6 and abs(c - self._centers[idx]) <= DISK_TOLERANCE:
+                if (
+                    idx < 6
+                    and abs(c - self._centers[idx]) <= DISK_TOLERANCE
+                    and self._has_local_peak(diff, self._centers[idx] // SCALE)
+                ):
                     cur = idx + 1
 
         seq = self._read_seq(gray)
@@ -188,6 +204,18 @@ class BeatDetector:
             if self._has_ring(color, cur):
                 return self._mark_lingering_long(cur, t)
         return None
+
+    @staticmethod
+    def _has_local_peak(diff: np.ndarray, x: int) -> bool:
+        """灰度列亮度增量显示两侧同时变亮时，检查盘心上方是否仍有局部亮带。"""
+        # 缩略图相邻盘心约距 58 像素，取半个盘距处作背景，避开相邻光柱。
+        if x < 36 or x + 36 > len(diff):
+            return True
+        left = diff[x - 36:x - 22].mean()
+        right = diff[x + 22:x + 36].mean()
+        if min(left, right) < BEAM_THRESHOLD / 2:
+            return True
+        return bool(diff[x - 8:x + 8].mean() > (left + right) / 2)
 
     def _mark_lingering_long(self, idx: int, t: float) -> tuple[int, float, int] | None:
         """Flag the axis lingering on this disc as long-press the first time the ring shows."""
@@ -212,6 +240,8 @@ class BeatDetector:
 
         for axis in reversed(self._axes):
             if axis.expected == idx:
+                if axis.too_early(t):
+                    return None
                 axis.points.append((idx, t))
                 axis.long_press = axis.long_press or ring
                 return self._long_or_tap(axis, idx, t)
